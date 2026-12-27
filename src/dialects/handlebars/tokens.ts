@@ -12,7 +12,7 @@ export const handlebarsDialect: TemplateDialect = {
   consumeRawBlock: consumeHandlebarsRawBlock,
   getBlockExpression: getHandlebarsBlockExpression,
   getBlockPrefix: getHandlebarsBlockPrefix,
-  getTagDelimiters: getHandlebarsTagDelimiters,
+  getTagDelimiters: getHandlebarsMustacheDelimiters,
   getPrintedBlockPrefix: getPrintedHandlebarsBlockPrefix,
   getPartialPrefix: getHandlebarsPartialPrefix,
   getDecoratorPrefix: getHandlebarsDecoratorPrefix,
@@ -26,20 +26,24 @@ export const handlebarsDialect: TemplateDialect = {
 };
 
 function parseHandlebarsToken(text: string, position: number): TemplateToken {
-  const triple = text.startsWith('{{{', position);
-  const openLength = triple ? 3 : 2;
+  const trimmedTripleOpen = text.startsWith('{{~{', position);
+  const triple = trimmedTripleOpen || text.startsWith('{{{', position);
+  const openLength = trimmedTripleOpen ? 4 : triple ? 3 : 2;
   const isBlockComment = text.startsWith('!--', position + openLength + (text[position + openLength] === '~' ? 1 : 0));
   const close = triple ? '}}}' : '}}';
   const commentEnd = isBlockComment ? /--~?\}\}\}?/.exec(text.slice(position + openLength)) : null;
   const closeIdx = isBlockComment
     ? (commentEnd ? position + openLength + commentEnd.index + commentEnd[0].length - close.length : -1)
     : findHandlebarsClose(text, position + openLength, close);
-  const end = closeIdx >= 0 ? closeIdx + close.length : text.length;
+  const trimmedTripleClose = triple && closeIdx >= 0 && text.startsWith('}~}}', closeIdx);
+  const end = closeIdx >= 0 ? closeIdx + (trimmedTripleClose ? 4 : close.length) : text.length;
   const rawContent = text.slice(position + openLength, closeIdx >= 0 ? closeIdx : undefined);
   const rawInner = rawContent.trim();
-  const trimOpen = rawContent.startsWith('~');
-  const trimClose = rawContent.endsWith('~');
-  const inner = rawContent.slice(trimOpen ? 1 : 0, trimClose ? -1 : undefined).trim();
+  const legacyTrimOpen = rawContent.startsWith('~');
+  const legacyTrimClose = rawContent.endsWith('~');
+  const trimOpen = trimmedTripleOpen || legacyTrimOpen;
+  const trimClose = trimmedTripleClose || legacyTrimClose;
+  const inner = rawContent.slice(legacyTrimOpen ? 1 : 0, legacyTrimClose ? -1 : undefined).trim();
 
   const baseToken = {
     rawContent,
@@ -141,7 +145,7 @@ function findHandlebarsClose(text: string, position: number, closeDelimiter: str
       continue;
     }
 
-    if (text.startsWith(closeDelimiter, index)) {
+    if (text.startsWith(closeDelimiter, index) || (closeDelimiter === '}}}' && text.startsWith('}~}}', index))) {
       return index;
     }
   }
@@ -244,8 +248,11 @@ function getHandlebarsBlockPrefix(token: TemplateToken): TemplateBlockPrefix {
   return '#';
 }
 
-function getHandlebarsTagDelimiters(triple: boolean) {
-  return triple ? { open: '{{{', close: '}}}' } : { open: '{{', close: '}}' };
+export function getHandlebarsMustacheDelimiters(triple: boolean, trimOpen?: boolean, trimClose?: boolean) {
+  if (triple) {
+    return { open: trimOpen ? '{{~{' : '{{{', close: trimClose ? '}~}}' : '}}}' };
+  }
+  return { open: trimOpen ? '{{~' : '{{', close: trimClose ? '~}}' : '}}' };
 }
 
 function getPrintedHandlebarsBlockPrefix(prefix: TemplateBlockPrefix): string {

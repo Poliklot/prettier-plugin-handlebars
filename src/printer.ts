@@ -26,7 +26,7 @@ import {
   whitespaceSensitiveRawTextElements as whitespaceSensitiveRawTextTags,
 } from 'template-format-core';
 import { normalizeInlineText, trimHtmlWhitespace, stripCommonIndent, trimSurroundingBlankLines } from 'template-format-core';
-import { handlebarsDialect } from './dialects/handlebars/tokens';
+import { getHandlebarsMustacheDelimiters, handlebarsDialect } from './dialects/handlebars/tokens';
 
 const { hardline, join, group, indent, align, line, softline, ifBreak, lineSuffix, lineSuffixBoundary } = builders;
 const { willBreak } = utils;
@@ -34,16 +34,6 @@ const concat = (builders as unknown as { concat: (parts: Doc[]) => Doc }).concat
 const templateDialect = handlebarsDialect;
 type PrintableExpression = MustacheStatement | BlockStatement | ElseBranch | PartialStatement | DecoratorStatement;
 type CallableStatement = MustacheStatement | DecoratorStatement;
-
-interface CallablePrintConfig {
-  open: string;
-  close: string;
-  inlineContent: string;
-  multilineHead: string;
-  openPadding?: string;
-  closePadding: string;
-  multiline: boolean;
-}
 
 function docHasHardline(doc: Doc): boolean {
   if (typeof doc === 'string') {
@@ -110,17 +100,15 @@ function isSimpleValueMustache(node: MustacheStatement): boolean {
   return node.params.length === 0 && node.hash.length === 0 && (!node.blockParams || node.blockParams.length === 0);
 }
 
-function getMustacheOpenPadding(node: MustacheStatement, content: string): string {
-  return content.length > 0 && !node.ampersand && isSimpleValueMustache(node) ? ' ' : '';
-}
-
-function getMustacheClosePadding(node: MustacheStatement, content: string): string {
-  if (node.ampersand) return node.trimClose ? ' ' : '';
+function getMustachePadding(node: MustacheStatement, content: string, options?: ParserOptions): [string, string] {
+  if (node.ampersand) return ['', node.trimClose ? ' ' : ''];
   if (content.length > 0 && isSimpleValueMustache(node)) {
-    return ' ';
+    const tight = (options as Record<string, unknown> | undefined)?.mustacheSpacing === 'tight';
+    const padding = tight ? '' : ' ';
+    return [padding, padding];
   }
 
-  return node.trimClose && /\s/.test(content) ? ' ' : '';
+  return ['', node.trimClose && /\s/.test(content) ? ' ' : ''];
 }
 
 function getTrimClosePadding(node: BlockStatement | ElseBranch | PartialStatement | DecoratorStatement, content: string): string {
@@ -224,9 +212,8 @@ export const printer: Printer<Node> = {
         }
         return normalizeInlineText(node.value);
       case 'MustacheStatement':
-        return printMustache(node, options);
       case 'DecoratorStatement':
-        return printDecorator(node as DecoratorStatement, options);
+        return printCallableStatement(node, options);
       case 'BlockStatement':
         return printBlock(path as AstPath<BlockStatement>, options, print);
       case 'PartialStatement':
@@ -462,25 +449,57 @@ function isStandalonePartial(node: Node, source: string): boolean {
     /^[\t ]*$/.test(source.slice(end, nextLine < 0 ? source.length : nextLine));
 }
 
+function printInlineElementEdge(gap: string, maxEmptyLines: number, preserveLineBreak = false): Doc {
+  if (!gap) return '';
+  const breaks = gap.split('\n').length - 1;
+  if (breaks > 1 && maxEmptyLines > 0) {
+    return Array.from({ length: Math.min(breaks - 1, maxEmptyLines) + 1 }, () => hardline);
+  }
+  if (preserveLineBreak) return breaks > 0 ? hardline : ' ';
+  return line;
+}
+
 function printFlowElement(node: ElementNode, children: Doc[], open: Doc, close: Doc, options: ParserOptions): Doc {
-  // Standalone partial indentation is passed into every line of its runtime
-  // result. It is grammar, not interchangeable HTML layout whitespace.
-  if (node.children.some(child => isStandalonePartial(child, options.originalText))) {
-    return [open, printSourceChildren(node.children, children, node.contentRange!, options, 'literal'), close];
+  const source = options.originalText;
+  const range = node.contentRange!;
+  const inline = options.htmlWhitespaceSensitivity === 'strict' || (isInlineContentTag(node.tag) && node.tag.toLowerCase() !== 'p');
+
+  if (node.children.some(child => {
+    if (child.type === 'PartialStatement') return inline || isStandalonePartial(child, source);
+    return inline && (child.type === 'CommentStatement' ||
+      (child.type === 'BlockStatement' && child.blockPrefix === '#>'));
+  })) {
+    // Reflow can change standalone stripping; standalone partials also
+    // inherit their source indentation in the rendered output.
+    return [open, printSourceChildren(node.children, children, range, options, 'literal'), close];
   }
 
-  let [start, end] = node.contentRange!;
-  const inline = options.htmlWhitespaceSensitivity === 'strict' || (isInlineContentTag(node.tag) && node.tag.toLowerCase() !== 'p');
-  if (!inline) {
-    // Block-box edge whitespace is layout; inline-box edge whitespace is text.
-    const body = options.originalText.slice(start, end);
-    const first = body.search(/[^\t\n\f\r ]/);
-    start += first < 0 ? body.length : first;
-    end = start + trimHtmlWhitespace(body).length;
+  const body = source.slice(...range);
+  const trimmed = trimHtmlWhitespace(body);
+  if (!trimmed) {
+    if (!inline || !body) return [open, close];
+    return [open, group(printInlineElementEdge(body, getMaxEmptyLines(options))), close];
   }
-  if (start === end && node.children.length === 0) return [open, close];
+
+  const start = range[0] + body.indexOf(trimmed);
+  const end = start + trimmed.length;
   const contents = printSourceChildren(node.children, children, [start, end], options, 'html');
-  return inline ? group([open, indent(contents), close]) : group([open, indent([softline, contents]), softline, close]);
+  if (!inline) return group([open, indent([softline, contents]), softline, close]);
+
+  // Keep the edges out of the child fill so they break with the body and
+  // the closing tag returns to the element's indentation.
+  const first = node.children.find(child => child.range?.[0] === start);
+  const last = node.children.find(child => child.range?.[1] === end);
+  const leadingGap = source.slice(range[0], start);
+  const trailingGap = source.slice(end, range[1]);
+  const maxEmptyLines = getMaxEmptyLines(options);
+  // Block markers need to stay on or off a line of their own. After a
+  // standalone close marker, even the final indentation can be rendered.
+  const leading = printInlineElementEdge(leadingGap, maxEmptyLines, first?.type === 'BlockStatement');
+  const trailing = last?.type === 'BlockStatement'
+    ? sourceToDoc(trailingGap)
+    : printInlineElementEdge(trailingGap, maxEmptyLines);
+  return [open, group([indent([leading, contents]), trailing]), close];
 }
 
 function stringifyComment(node: CommentStatement): string {
@@ -829,13 +848,35 @@ function buildAttributeDocs(attributes: ElementAttribute[], options: ParserOptio
   return docs;
 }
 
-function shouldBreakAttribute(attr: ElementAttribute): boolean {
+// A compact block can emit whole static attributes, never an attribute
+// fragment. Original HTML separators must already surround the block.
+function getCompactAttributeBlockBody(block: BlockStatement, options?: ParserOptions): string | undefined {
+  if ((options as Record<string, unknown> | undefined)?.attributeBlockLayout !== 'auto') return undefined;
+  const source = options?.originalText;
+  if (!source || !block.range || !block.program.range ||
+      !['#', '^'].includes(getBlockPrefix(block)) ||
+      block.inverseChain?.length || (block.inverse.range && block.inverse.range[0] < block.range[1]) ||
+      block.trimOpen || block.trimClose || block.closeTrimOpen || block.closeTrimClose) {
+    return undefined;
+  }
+
+  const [start, end] = block.range;
+  if (!/[\t\n\f\r ]/.test(source[start - 1] ?? '') ||
+      !/^(?:[\t\n\f\r >]|\/>)/.test(source.slice(end, end + 2)) ||
+      /[\r\n]/.test(source.slice(start, end))) return undefined;
+
+  const body = source.slice(...block.program.range);
+  const staticAttributes = /^[a-z_:][\w:.-]*(?:[ \t]*=[ \t]*(?:"[^"{}]*"|'[^'{}]*'))?(?:[ \t]+[a-z_:][\w:.-]*(?:[ \t]*=[ \t]*(?:"[^"{}]*"|'[^'{}]*'))?)*$/i;
+  return staticAttributes.test(trimHtmlWhitespace(body)) ? body : undefined;
+}
+
+function shouldBreakAttribute(attr: ElementAttribute, options?: ParserOptions): boolean {
   if (isRawAttribute(attr)) {
     return /\n/.test(attr.raw);
   }
 
   if (!isPlainAttribute(attr)) {
-    return true;
+    return attr.block.type !== 'BlockStatement' || getCompactAttributeBlockBody(attr.block, options) === undefined;
   }
 
   if (!attr.value) {
@@ -859,7 +900,7 @@ function printElement(path: AstPath<ElementNode>, options: ParserOptions, print:
   const sortedAttributes = sortAttributes(node.attributes, options);
   const attrsDocs = buildAttributeDocs(sortedAttributes, options);
   const breakAttrs =
-    sortedAttributes.some((attr) => shouldBreakAttribute(attr)) || attrsDocs.some(docHasHardline);
+    sortedAttributes.some((attr) => shouldBreakAttribute(attr, options)) || attrsDocs.some(docHasHardline);
   const parentNode = path.getParentNode();
   const grandParentNode = path.getParentNode(1);
   const ancestors: Array<Node | null | undefined> = [
@@ -878,12 +919,7 @@ function printElement(path: AstPath<ElementNode>, options: ParserOptions, print:
         hardline,
       ]);
     } else {
-      attributesDoc = node.selfClosing
-        ? concat([indent(concat([line, join(line, attrsDocs)])), softline])
-        : concat([
-            group(indent(concat([line, join(line, attrsDocs)]))),
-            softline,
-          ]);
+      attributesDoc = [indent([line, join(line, attrsDocs)]), softline];
     }
   }
 
@@ -999,21 +1035,21 @@ function printAttribute(attr: ElementAttribute, options: ParserOptions): Doc {
 
   if (!isPlainAttribute(attr)) {
     if ((attr.block as Node).type === 'BlockStatement') {
-      return printAttributeBlock(attr.block as BlockStatement);
+      return printAttributeBlock(attr.block as BlockStatement, options);
     }
 
     if ((attr.block as Node).type === 'CommentStatement') {
       return printCommentStatement(attr.block as CommentStatement, options);
     }
 
-    return stringifyNode(attr.block as Node);
+    return stringifyNode(attr.block, options);
   }
 
   if (typeof attr.value === 'undefined' || attr.value === null) {
     return attr.name;
   }
 
-  const valueString = stringifyAttributeValue(attr.value as AttributeValue);
+  const valueString = stringifyAttributeValue(attr.value, options);
   const quote = chooseAttributeQuote(valueString, options);
 
   if (attr.name === 'class' && shouldKeepClassAttributeSingleLine(options)) {
@@ -1025,16 +1061,17 @@ function printAttribute(attr: ElementAttribute, options: ParserOptions): Doc {
 
   if (attr.name === 'class' && hasHandlebarsBlock(valueString)) {
     if (classValueHasGluedBlock(attr.value as AttributeValue)) {
-      const compactValue = stringifyCompactClassValue(attr.value as AttributeValue);
+      const compactValue = stringifyCompactClassValue(attr.value, options);
       const compactQuote = chooseAttributeQuote(compactValue, options);
 
       return concat([attr.name, '=', compactQuote, escapeAttributeValue(compactValue, compactQuote), compactQuote]);
     }
 
-    const classLines = formatClassValue(valueString, options);
+    const tokens = mergeClassTokenFragments(tokenizeClass(valueString));
+    const classLines = formatClassValue(tokens, options);
 
     if (shouldKeepClassAttributeQuotesSameLine(options)) {
-      return printSameLineClassAttribute(quote, classLines, !classValueStartsWithBlock(valueString));
+      return printSameLineClassAttribute(quote, classLines, !/^{{~?[#^]/.test(tokens[0] ?? ''));
     }
 
     return concat([
@@ -1046,27 +1083,11 @@ function printAttribute(attr: ElementAttribute, options: ParserOptions): Doc {
     ]);
   }
 
-  if (attr.name === 'class' && shouldExpandStaticClassValue(valueString, options)) {
-    const classLines = formatStaticClassValue(valueString);
-    return concat([
-      'class=',
-      quote,
-      indent(concat([hardline, join(hardline, classLines)])),
-      hardline,
-      quote,
-    ]);
-  }
-
-  if (attr.name === 'class' && hasHandlebarsBlock(valueString)) {
-    const lines = formatHandlebarsBlockValue(valueString, options);
-    return concat([
-      attr.name,
-      '=',
-      quote,
-      indent(concat([hardline, join(hardline, lines)])),
-      hardline,
-      quote,
-    ]);
+  if (attr.name === 'class' && `class="${valueString.trim()}"`.length > getPrintWidth(options)) {
+    const tokens = tokenizeClass(valueString);
+    if (tokens.length > 1) {
+      return ['class=', quote, indent([hardline, join(hardline, tokens)]), hardline, quote];
+    }
   }
 
   if (valueString.includes('\n')) {
@@ -1111,34 +1132,60 @@ function printSameLineClassAttribute(quote: '"' | "'", classLines: Doc[], indent
   ]);
 }
 
-function printAttributeBlock(block: BlockStatement): Doc {
+function hasMultilineQuotedAttribute(block: BlockStatement, source: string): boolean {
+  if (!block.range) return false;
+  const raw = source.slice(...block.range);
+  if (!raw.includes('\n')) return false;
+
+  // Template tags are opaque inside attribute values: a quoted helper
+  // argument cannot end the surrounding HTML quote.
+  const parts: string[] = [];
+  let start = 0;
+  for (let next = templateDialect.findNextOpen(raw, start); next !== -1;
+    next = templateDialect.findNextOpen(raw, start)) {
+    parts.push(raw.slice(start, next), ' ');
+    start = templateDialect.parseToken(raw, next).end;
+  }
+  parts.push(raw.slice(start));
+  return /(?:^|[\t\n\f\r ])[^\t\n\f\r =/'"<>]+[\t\n\f\r ]*=[\t\n\f\r ]*(?:"[^"]*\n|'[^']*\n)/.test(parts.join(''));
+}
+
+function printAttributeBlock(block: BlockStatement, options: ParserOptions): Doc {
+  if (block.range && hasMultilineQuotedAttribute(block, options.originalText)) {
+    return sourceToDoc(options.originalText.slice(...block.range));
+  }
+
   const open = printBlockOpen(block);
-  const bodyLines = formatAttributeBlockBody(stringifyNode(block.program as Program));
+  const close = printBlockClose(block);
+  const compactBody = getCompactAttributeBlockBody(block, options);
+  if (compactBody !== undefined) {
+    return group([open, indent([softline, ifBreak(trimHtmlWhitespace(compactBody), compactBody)]), softline, close]);
+  }
+
+  const bodyLines = formatAttributeBlockBody(block.program, options);
   const body =
     bodyLines.length > 0 ? concat([indent(concat([hardline, join(hardline, bodyLines)])), hardline]) : hardline;
 
   const inverseParts: Doc[] = [];
   (block.inverseChain ?? []).forEach((branch) => {
-    const branchLines = formatAttributeBlockBody(stringifyNode(branch.program as Program));
+    const branchLines = formatAttributeBlockBody(branch.program, options);
     const branchBody =
       branchLines.length > 0 ? concat([indent(concat([hardline, join(hardline, branchLines)])), hardline]) : hardline;
     inverseParts.push(concat([printElseBranchOpen(branch), branchBody]));
   });
 
   if (block.inverse.body.length > 0 || block.inverse.rawWhitespace !== undefined) {
-    const inverseLines = formatAttributeBlockBody(stringifyNode(block.inverse as Program));
-    const elseTag = buildTemplateTag(templateDialect.getElseKeyword());
+    const inverseLines = formatAttributeBlockBody(block.inverse, options);
+    const elseTag = printFinalElseOpen(block);
     inverseParts.push(concat([elseTag, indent(concat([hardline, join(hardline, inverseLines)])), hardline]));
   }
 
   const inverse = inverseParts.length > 0 ? concat(inverseParts) : '';
-  const close = printBlockClose(block);
-
   return concat([open, body, inverse, close]);
 }
 
-function stringifyAttributeValue(value: AttributeValue): string {
-  return value.parts.map((part) => stringifyNode(part as Node)).join('');
+function stringifyAttributeValue(value: AttributeValue, options?: ParserOptions): string {
+  return value.parts.map((part) => stringifyNode(part, options)).join('');
 }
 
 function getLastClassToken(value: string): string {
@@ -1181,7 +1228,7 @@ function stringifyCompactClassNode(node: Node, options?: ParserOptions): string 
     case 'TextNode':
       return normalizeInlineText((node as TextNode).value);
     case 'MustacheStatement':
-      return stringifyMustache(node as MustacheStatement);
+      return stringifyMustache(node as MustacheStatement, options);
     case 'DecoratorStatement':
       return stringifyDecorator(node as DecoratorStatement);
     case 'PartialStatement': {
@@ -1194,10 +1241,8 @@ function stringifyCompactClassNode(node: Node, options?: ParserOptions): string 
     }
     case 'BlockStatement':
       return stringifyCompactClassBlock(node as BlockStatement, options);
-    case 'CommentStatement':
-      return stringifyNode(node);
     default:
-      return stringifyNode(node);
+      return stringifyNode(node, options);
   }
 }
 
@@ -1452,14 +1497,14 @@ function stringifyAttribute(attr: ElementAttribute, options?: ParserOptions): st
   }
 
   if (!isPlainAttribute(attr)) {
-    return stringifyNode(attr.block as Node);
+    return stringifyNode(attr.block, options);
   }
 
   if (!attr.value) {
     return attr.name;
   }
 
-  const value = stringifyAttributeValue(attr.value as AttributeValue);
+  const value = stringifyAttributeValue(attr.value, options);
   const quote = chooseAttributeQuote(value, options);
   return `${attr.name}=${quote}${escapeAttributeValue(value, quote)}${quote}`;
 }
@@ -1477,7 +1522,7 @@ function stringifyInlineChild(node: Node, options?: ParserOptions): string {
     case 'TextNode':
       return normalizeInlineText((node as TextNode).value);
     case 'MustacheStatement':
-      return stringifyMustache(node as MustacheStatement);
+      return stringifyMustache(node as MustacheStatement, options);
     case 'ElementNode': {
       const element = node as ElementNode;
       const sortOptions = options ?? ({} as ParserOptions);
@@ -1486,15 +1531,15 @@ function stringifyInlineChild(node: Node, options?: ParserOptions): string {
         isInlineContentTag(element.tag) &&
         element.children.length > 0 &&
         element.children.every(isInlineContentChild) &&
-        !sortedAttributes.some(shouldBreakAttribute)
+        !sortedAttributes.some(attr => shouldBreakAttribute(attr, options))
       ) {
         return stringifySimpleInlineElement(element, sortedAttributes, sortOptions);
       }
 
-      return stringifyNode(node);
+      return stringifyNode(node, options);
     }
     default:
-      return stringifyNode(node);
+      return stringifyNode(node, options);
   }
 }
 
@@ -1717,7 +1762,7 @@ function canInlineBlock(
     return false;
   }
 
-  return stringifyNode(node as Node).length <= getPrintWidth(options);
+  return stringifyNode(node, options).length <= getPrintWidth(options);
 }
 
 function hasOriginalLineBreak(node: Node, options: ParserOptions): boolean {
@@ -1727,13 +1772,32 @@ function hasOriginalLineBreak(node: Node, options: ParserOptions): boolean {
   return Boolean(range && originalText && /[\r\n]/.test(originalText.slice(range[0], range[1])));
 }
 
-function stringifyNode(node: Node): string {
+// This string is also used inside quoted attributes. Keep literal data
+// between expressions, including spaces at the start and end of a branch.
+function stringifyProgram(program: Program, options?: ParserOptions): string {
+  const source = options?.originalText;
+  if (!source || !program.range) {
+    return program.rawWhitespace ?? stringifyInlineChildren(program.body, options);
+  }
+
+  const parts: string[] = [];
+  let cursor = program.range[0];
+  for (const child of program.body) {
+    if (child.type === 'TextNode' || !child.range) continue;
+    parts.push(source.slice(cursor, child.range[0]), stringifyNode(child, options));
+    cursor = child.range[1];
+  }
+  parts.push(source.slice(cursor, program.range[1]));
+  return parts.join('');
+}
+
+function stringifyNode(node: Node, options?: ParserOptions): string {
   switch (node.type) {
     case 'TextNode':
       return (node as TextNode).value;
     case 'MustacheStatement': {
       const mustache = node as MustacheStatement;
-      return stringifyMustache(mustache);
+      return stringifyMustache(mustache, options);
     }
     case 'DecoratorStatement': {
       return stringifyDecorator(node as DecoratorStatement);
@@ -1760,7 +1824,7 @@ function stringifyNode(node: Node): string {
         getTrimOpen(block),
         getTrimClose(block),
       );
-      const program = block.program.rawWhitespace ?? stringifyInlineChildren(block.program.body as Node[]);
+      const program = stringifyProgram(block.program, options);
       const inverseChain = (block.inverseChain ?? [])
         .map((branch) => {
           const branchExpression = buildExpression(branch);
@@ -1769,7 +1833,7 @@ function stringifyNode(node: Node): string {
             getTrimOpen(branch),
             getTrimClose(branch),
           );
-          return `${openBranch}${stringifyInlineChildren(branch.program.body as Node[])}`;
+          return `${openBranch}${stringifyProgram(branch.program, options)}`;
         })
         .join('');
       const inverse = block.inverse.body.length > 0 || block.inverse.rawWhitespace !== undefined
@@ -1777,7 +1841,7 @@ function stringifyNode(node: Node): string {
             templateDialect.getElseKeyword(),
             block.inverseTrimOpen ? '~' : '',
             block.inverseTrimClose ? '~' : '',
-          )}${block.inverse.rawWhitespace ?? stringifyInlineChildren(block.inverse.body as Node[])}`
+          )}${stringifyProgram(block.inverse, options)}`
         : '';
       const close = buildTemplateTag(
         templateDialect.getBlockClosePrefix(block.path),
@@ -1788,16 +1852,16 @@ function stringifyNode(node: Node): string {
     }
     case 'ElementNode': {
       const element = node as ElementNode;
-      const attrs = element.attributes.map((attr) => stringifyAttribute(attr)).join(' ');
+      const attrs = element.attributes.map((attr) => stringifyAttribute(attr, options)).join(' ');
       const open = attrs ? `<${element.tag} ${attrs}${element.selfClosing ? ' />' : '>'}` : `<${element.tag}${element.selfClosing ? ' />' : '>'}`;
       if (element.selfClosing) {
         return open;
       }
-      const children = element.children.map((child) => stringifyNode(child as Node)).join('');
+      const children = element.children.map((child) => stringifyNode(child, options)).join('');
       return `${open}${children}</${element.tag}>`;
     }
     case 'Program':
-      return node.rawWhitespace ?? (node as Program).body.map((child) => stringifyNode(child as Node)).join('');
+      return stringifyProgram(node, options);
     case 'UnmatchedNode':
       return (node as UnmatchedNode).raw;
     default:
@@ -1805,25 +1869,24 @@ function stringifyNode(node: Node): string {
   }
 }
 
-function formatClassValue(value: string, options: ParserOptions): Doc[] {
-  const tokens = tokenizeClass(value);
+function formatClassValue(tokens: string[], options: ParserOptions): Doc[] {
   const lines: Doc[] = [];
   let depth = 0;
 
   tokens.forEach((token) => {
-    if (token.startsWith('{{/')) {
+    if (/^{{~?\//.test(token)) {
       depth = Math.max(depth - 1, 0);
       lines.push(indentWithDepth(token, depth, options));
       return;
     }
 
-    if (token.startsWith('{{#') || token.startsWith('{{^')) {
+    if (/^{{~?[#^]/.test(token)) {
       lines.push(indentWithDepth(token, depth, options));
       depth += 1;
       return;
     }
 
-    if (token.startsWith('{{else')) {
+    if (/^{{~?else\b/.test(token)) {
       depth = Math.max(depth - 1, 0);
       lines.push(indentWithDepth(token, depth, options));
       depth += 1;
@@ -1841,28 +1904,31 @@ function indentWithDepth(content: string, depth: number, options: ParserOptions)
   return concat([prefix, content]);
 }
 
+// Split only on HTML whitespace outside expressions. A value tag and its
+// adjacent text form one class name, even when the tag contains spaces.
 function tokenizeClass(value: string): string[] {
   const tokens: string[] = [];
-  const mustacheRegex = /{{[^}]+}}/g;
-  let lastIndex = 0;
-  let match: RegExpExecArray | null;
-
-  while ((match = mustacheRegex.exec(value)) !== null) {
-    const before = value.slice(lastIndex, match.index);
-    before.split(/\s+/).filter(Boolean).forEach((word) => tokens.push(word));
-    tokens.push(match[0].trim());
-    lastIndex = match.index + match[0].length;
+  let start = 0;
+  let index = 0;
+  while (index < value.length) {
+    if (value.startsWith('{{', index) && !templateDialect.isEscapedOpen(value, index)) {
+      const token = templateDialect.parseToken(value, index);
+      if (token.kind === 'blockStart' || token.kind === 'blockEnd' || token.kind === 'else') {
+        if (start < index) tokens.push(value.slice(start, index));
+        tokens.push(value.slice(index, token.end));
+        start = token.end;
+      }
+      index = token.end;
+      continue;
+    }
+    if (/[\t\n\f\r ]/.test(value[index])) {
+      if (start < index) tokens.push(value.slice(start, index));
+      start = index + 1;
+    }
+    index++;
   }
-
-  const remaining = value.slice(lastIndex);
-  remaining.split(/\s+/).filter(Boolean).forEach((word) => tokens.push(word));
-
-  return mergeClassTokenFragments(tokens);
-}
-
-function classValueStartsWithBlock(value: string): boolean {
-  const firstToken = tokenizeClass(value)[0];
-  return Boolean(firstToken && (firstToken.startsWith('{{#') || firstToken.startsWith('{{^')));
+  if (start < index) tokens.push(value.slice(start));
+  return tokens;
 }
 
 function isSimpleMustacheToken(token: string): boolean {
@@ -1897,13 +1963,6 @@ function mergeClassTokenFragments(tokens: string[]): string[] {
   return merged;
 }
 
-function formatStaticClassValue(value: string): Doc[] {
-  return value
-    .split(/\s+/)
-    .filter(Boolean)
-    .map((token) => token);
-}
-
 function chooseAttributeQuote(value: string, options?: ParserOptions): '"' | "'" {
   const preferSingleQuote = (options as Record<string, unknown> | undefined)?.singleQuote === true;
 
@@ -1926,25 +1985,13 @@ function escapeAttributeValue(value: string, quote: '"' | "'"): string {
   return value.replace(/'/g, '&#39;');
 }
 
-function shouldExpandStaticClassValue(value: string, options: ParserOptions): boolean {
-  const tokens = value.split(/\s+/).filter(Boolean);
-
-  if (tokens.length < 2) {
-    return false;
-  }
-
-  return `class="${value.trim()}"`.length > getPrintWidth(options);
+function stringifyMustache(node: MustacheStatement, options?: ParserOptions, content = buildExpression(node)): string {
+  const { open, close } = getHandlebarsMustacheDelimiters(node.triple, node.trimOpen, node.trimClose);
+  const [openPadding, closePadding] = getMustachePadding(node, content, options);
+  return `${open}${openPadding}${content}${closePadding}${close}`;
 }
 
-function stringifyMustache(node: MustacheStatement): string {
-  const { open, close } = getTemplateTagDelimiters(node.triple);
-  const content = buildExpression(node);
-
-  return `${open}${getTrimOpen(node)}${getMustacheOpenPadding(node, content)}${content}${getMustacheClosePadding(node, content)}${getTrimClose(node)}${close}`;
-}
-
-function stringifyDecorator(node: DecoratorStatement): string {
-  const content = buildExpression(node);
+function stringifyDecorator(node: DecoratorStatement, content = buildExpression(node)): string {
   return buildTemplateTag(
     `${templateDialect.getDecoratorPrefix()}${content}${getTrimClosePadding(node, content)}`,
     getTrimOpen(node),
@@ -1975,60 +2022,22 @@ function buildCallableParamsDocs(node: CallableStatement): Doc[] {
   return paramsDocs;
 }
 
-function printCallableStatement(node: CallableStatement, config: CallablePrintConfig): Doc {
-  if (config.multiline) {
-    return group(
-      concat([
-        config.open,
-        getTrimOpen(node),
-        config.multilineHead,
-        indent(concat([hardline, join(hardline, buildCallableParamsDocs(node))])),
-        hardline,
-        getTrimClose(node),
-        config.close,
-      ]),
-    );
+function printCallableStatement(node: CallableStatement, options: ParserOptions): Doc {
+  const content = buildExpression(node);
+  const mustache = node.type === 'MustacheStatement';
+  if ((mustache && node.triple) || !shouldPrintCallableMultiline(node, content, options, mustache)) {
+    return mustache ? stringifyMustache(node, options, content) : stringifyDecorator(node, content);
   }
 
-  return concat([
-    config.open,
-    getTrimOpen(node),
-    config.openPadding ?? '',
-    config.inlineContent,
-    config.closePadding,
-    getTrimClose(node),
-    config.close,
+  const { open, close } = getHandlebarsMustacheDelimiters(false, node.trimOpen, node.trimClose);
+  const prefix = mustache ? (node.ampersand ? '& ' : '') : templateDialect.getDecoratorPrefix();
+  return group([
+    open,
+    prefix + node.path,
+    indent([hardline, join(hardline, buildCallableParamsDocs(node))]),
+    hardline,
+    close,
   ]);
-}
-
-function printMustache(node: MustacheStatement, options: ParserOptions): Doc {
-  const content = buildExpression(node);
-  const { open, close } = getTemplateTagDelimiters(node.triple);
-
-  return printCallableStatement(node, {
-    open,
-    close,
-    inlineContent: content,
-    multilineHead: `${node.ampersand ? '& ' : ''}${node.path}`,
-    openPadding: getMustacheOpenPadding(node, content),
-    closePadding: getMustacheClosePadding(node, content),
-    multiline: !node.triple && shouldPrintCallableMultiline(node, content, options, true),
-  });
-}
-
-function printDecorator(node: DecoratorStatement, options: ParserOptions): Doc {
-  const content = buildExpression(node);
-  const { open, close } = getTemplateTagDelimiters(false);
-  const decoratorPrefix = templateDialect.getDecoratorPrefix();
-
-  return printCallableStatement(node, {
-    open,
-    close,
-    inlineContent: `${decoratorPrefix}${content}`,
-    multilineHead: `${decoratorPrefix}${node.path}`,
-    closePadding: getTrimClosePadding(node, content),
-    multiline: shouldPrintCallableMultiline(node, content, options, false),
-  });
 }
 
 function printBlock(path: AstPath<BlockStatement>, options: ParserOptions, print: (path: AstPath) => Doc): Doc {
@@ -2384,60 +2393,6 @@ function hasHandlebarsBlock(value: string): boolean {
   return /{{[#/^]/.test(value) && /{{\//.test(value);
 }
 
-function formatHandlebarsBlockValue(value: string, options: ParserOptions): Doc[] {
-  const tokens: string[] = [];
-  const mustacheRegex = /{{[^}]+}}/g;
-  let lastIndex = 0;
-  let match: RegExpExecArray | null;
-
-  while ((match = mustacheRegex.exec(value)) !== null) {
-    const before = value.slice(lastIndex, match.index).trim();
-    if (before) {
-      tokens.push(before);
-    }
-
-    tokens.push(match[0].trim());
-    lastIndex = match.index + match[0].length;
-  }
-
-  const remaining = value.slice(lastIndex).trim();
-  if (remaining) {
-    tokens.push(remaining);
-  }
-
-  const lines: Doc[] = [];
-  let depth = 0;
-
-  tokens.forEach((token) => {
-    const isClosing = token.startsWith('{{/');
-    const isElse = token.startsWith('{{else');
-    const isBlockOpen = token.startsWith('{{#') || token.startsWith('{{^');
-
-    if (isClosing || isElse) {
-      depth = Math.max(depth - 1, 0);
-    }
-
-    lines.push(indentWithDepth(token, depth, options));
-
-    if (isBlockOpen || isElse) {
-      depth += 1;
-    }
-  });
-
-  return lines;
-}
-
-function formatAttributeBlockBody(value: string): string[] {
-  return value
-    .split('\n')
-    .map((line) => line.replace(/[ \t]+$/, ''))
-    .filter((line, index, lines) => {
-      if (line.trim() !== '') {
-        return true;
-      }
-
-      return index > 0 && index < lines.length - 1;
-    })
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0);
+function formatAttributeBlockBody(program: Program, options: ParserOptions): string[] {
+  return stringifyProgram(program, options).split('\n').map(trimHtmlWhitespace).filter(Boolean);
 }

@@ -19,7 +19,7 @@ import { locEnd, locStart, normalizeInput, withOptionalRange, withRange } from '
 import { parseTemplateExpression } from 'template-format-core';
 import type { TemplateToken as MustacheToken } from 'template-format-core';
 import { whitespace, trimHtmlWhitespace } from 'template-format-core';
-import { handlebarsDialect } from './dialects/handlebars/tokens';
+import { getHandlebarsMustacheDelimiters, handlebarsDialect } from './dialects/handlebars/tokens';
 
 export { locEnd, locStart };
 
@@ -227,7 +227,7 @@ function parseChildren(
       continue;
     }
 
-    if (text[pos] === '<') {
+    if (isTagStart(text, pos)) {
       if (text.startsWith('<!', pos) && !text.startsWith('<!--', pos)) {
         const closeIdx = text.indexOf('>', pos + 2);
         const end = closeIdx >= 0 ? closeIdx + 1 : text.length;
@@ -239,19 +239,6 @@ function parseChildren(
           ),
         );
         pos = end;
-        continue;
-      }
-
-      if (!isTagStart(text, pos)) {
-        const nextMarkup = findNextMarkup(text, pos + 1);
-        nodes.push(
-          withRange(
-            { type: 'TextNode', value: text.slice(pos, nextMarkup) } as TextNode,
-            rangeOffset + pos,
-            rangeOffset + nextMarkup,
-          ),
-        );
-        pos = nextMarkup;
         continue;
       }
 
@@ -1044,15 +1031,12 @@ function stringifyMustacheForAttribute(node: MustacheStatement): string {
   }
 
   const content = pieces.join(' ');
-  const open = node.triple ? '{{{' : '{{';
-  const close = node.triple ? '}}}' : '}}';
-  const trimOpen = node.trimOpen ? '~' : '';
-  const trimClose = node.trimClose ? '~' : '';
+  const { open, close } = getHandlebarsMustacheDelimiters(node.triple, node.trimOpen, node.trimClose);
   const isSimpleValue = node.params.length === 0 && node.hash.length === 0 && (!node.blockParams || node.blockParams.length === 0);
   const openPadding = content.length > 0 && isSimpleValue ? ' ' : '';
   const closePadding = content.length > 0 && isSimpleValue ? ' ' : node.trimClose && /\s/.test(content) ? ' ' : '';
 
-  return `${open}${trimOpen}${openPadding}${content}${closePadding}${trimClose}${close}`;
+  return `${open}${openPadding}${content}${closePadding}${close}`;
 }
 
 function parseAttributeValueParts(

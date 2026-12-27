@@ -137,6 +137,10 @@ Published package:
 npx prettier --write "src/**/*.{hbs,handlebars}" --plugin @poliklot/prettier-plugin-handlebars --parser handlebars
 ```
 
+Pass `--plugin` explicitly when using plugin-specific flags such as
+`--attribute-block-layout auto` or `--mustache-spacing tight` so Prettier
+recognizes them while parsing the command line.
+
 Local plugin build:
 
 ```bash
@@ -250,6 +254,45 @@ Control whether `class` attribute values may use multiple physical lines. The de
 ```
 
 `classAttributeLayout: "single-line"` takes precedence over `classAttributeSameLine`, whose existing behavior remains unchanged.
+
+### `attributeBlockLayout`
+
+By default, blocks that emit attributes in an opening tag expand onto separate
+lines. Choose `"auto"` to keep a short block inline when it fits in `printWidth`.
+The tag can wrap while the block stays on one line.
+
+| Default | CLI Override | API Override |
+| --- | --- | --- |
+| `"expanded"` | `--attribute-block-layout <expanded\|auto>` | `attributeBlockLayout: "expanded" \| "auto"` |
+
+With `"auto"`, a checkbox can keep its conditional attribute on the same line.
+
+```hbs
+<input name="agree" {{#checked}}checked{{/checked}} value="1" />
+```
+
+This applies to single-line blocks that emit complete static attributes.
+Existing multiline blocks, branches with `{{else}}`, and whitespace control
+markers keep their expanded or literal layout. `objectWrap` has no effect here.
+
+### `mustacheSpacing`
+
+Use `"tight"` to print simple value expressions as `{{value}}` and
+`{{{html}}}`, including in normal attribute values. The default `"padded"`
+prints `{{ value }}` and `{{{ html }}}`. Helper arguments and `{{& value}}`
+expressions keep their existing spacing rules.
+
+| Default | CLI Override | API Override |
+| --- | --- | --- |
+| `"padded"` | `--mustache-spacing <padded\|tight>` | `mustacheSpacing: "padded" \| "tight"` |
+
+```json
+{
+  "plugins": ["@poliklot/prettier-plugin-handlebars"],
+  "attributeBlockLayout": "auto",
+  "mustacheSpacing": "tight"
+}
+```
 
 ## What The Plugin Handles Today
 
