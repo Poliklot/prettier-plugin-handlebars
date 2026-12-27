@@ -14,6 +14,14 @@ This project follows the spirit of [Keep a Changelog](https://keepachangelog.com
 * Preserve exact raw source on disabled/rejected embedding; retain required dynamic JS key quotes, expression grouping, literal markers and string whitespace. Unquoted template fragments may now select conservative fallback.
 * See `docs/shared-embedding.md` and Poliklot/template-format-core#2 for the coordinated dependency and release gates.
 
+## [0.5.0](https://github.com/Poliklot/prettier-plugin-handlebars/compare/prettier-plugin-handlebars-v0.4.2...prettier-plugin-handlebars-v0.5.0) (2026-12-27)
+
+
+### Features
+
+* add attribute block and mustache spacing options and fix inline wrapping ([1a49a1e](https://github.com/Poliklot/prettier-plugin-handlebars/commit/1a49a1ed128913131556d174de4cedd2f228e2e8))
+* add attribute block and mustache spacing options and fix inline wrapping ([c1d93fd](https://github.com/Poliklot/prettier-plugin-handlebars/commit/c1d93fd615b1a63bc1fb3eaac9aedac5dea11b1c))
+
 ## [0.4.2](https://github.com/Poliklot/prettier-plugin-handlebars/compare/prettier-plugin-handlebars-v0.4.1...prettier-plugin-handlebars-v0.4.2) (2026-11-17)
 
 
