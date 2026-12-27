@@ -19,8 +19,14 @@ This project follows the spirit of [Keep a Changelog](https://keepachangelog.com
 
 ### Features
 
-* add attribute block and mustache spacing options and fix inline wrapping ([1a49a1e](https://github.com/Poliklot/prettier-plugin-handlebars/commit/1a49a1ed128913131556d174de4cedd2f228e2e8))
-* add attribute block and mustache spacing options and fix inline wrapping ([c1d93fd](https://github.com/Poliklot/prettier-plugin-handlebars/commit/c1d93fd615b1a63bc1fb3eaac9aedac5dea11b1c))
+* Use `attributeBlockLayout: "auto"` to keep short conditional attributes on one line. The default remains `"expanded"` ([#97](https://github.com/Poliklot/prettier-plugin-handlebars/issues/97)).
+* Use `mustacheSpacing: "tight"` to print simple expressions as `{{value}}` and `{{{html}}}`. The default remains `"padded"` ([#98](https://github.com/Poliklot/prettier-plugin-handlebars/issues/98)).
+
+### Bug Fixes
+
+* Wrap an opening tag with its attributes when the closing bracket crosses the print width ([#74](https://github.com/Poliklot/prettier-plugin-handlebars/issues/74)).
+* Preserve spaces and align closing tags in nested inline elements in both `css` and `strict` modes ([#99](https://github.com/Poliklot/prettier-plugin-handlebars/issues/99)).
+* Preserve significant spaces in conditional attribute values and class names.
 
 ## [0.4.2](https://github.com/Poliklot/prettier-plugin-handlebars/compare/prettier-plugin-handlebars-v0.4.1...prettier-plugin-handlebars-v0.4.2) (2026-11-17)
 
