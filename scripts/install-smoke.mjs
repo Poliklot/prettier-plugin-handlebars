@@ -138,6 +138,17 @@ try {
   ].join('\n');
   assertEqual(formatted, expected, 'Formatted sample');
 
+  const toggle = path.join(projectRoot, 'toggle.hbs');
+  await fs.writeFile(toggle, '<input title="{{ label }}" {{#if ok}}disabled{{/if}} />');
+  const flags = [
+    '--plugin', '@poliklot/prettier-plugin-handlebars',
+    '--attribute-block-layout', 'auto',
+    '--mustache-spacing', 'tight',
+  ];
+  run(path.join(projectRoot, prettierBin), ['--write', 'toggle.hbs', ...flags], { cwd: projectRoot });
+  assertEqual(await fs.readFile(toggle, 'utf8'), '<input title="{{label}}" {{#if ok}}disabled{{/if}} />\n', 'Plugin options');
+  run(path.join(projectRoot, prettierBin), ['--check', 'toggle.hbs', ...flags], { cwd: projectRoot });
+
   const pluginPackagePath = path.join(
     projectRoot,
     'node_modules',

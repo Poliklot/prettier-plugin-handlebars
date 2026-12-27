@@ -739,8 +739,9 @@ describe('inline text adjacency', () => {
     const output = await format(input, { printWidth: 60 });
 
     expect(output).toBe(
-      `<span class="tag-timer__time"> <span>00</span> :
-  <span>00</span> : <span>00</span> </span>
+      `<span class="tag-timer__time">
+  <span>00</span> : <span>00</span> : <span>00</span>
+</span>
 `,
     );
   });
@@ -759,7 +760,9 @@ describe('inline text adjacency', () => {
     expect(output).toBe(
       `<p>
   Нажав «Принять», вы даете согласие на обработку файлов cookie в соответствии с
-  <a href="{{ privacyPolicy.href }}" target="_blank"
+  <a
+    href="{{ privacyPolicy.href }}"
+    target="_blank"
   >{{ privacyPolicy.titleInstrumental }}</a>
   .
 </p>
@@ -775,7 +778,8 @@ describe('inline text adjacency', () => {
     const output = await format(input, { printWidth: 80 });
 
     expect(output).toBe(
-      `<span class="hide"
+      `<span
+  class="hide"
 >В дополнительную информацию формы класть: "Отправлено со страницы путешествия:
   {{ currentTravel.name }}"</span>
 `,
@@ -794,8 +798,9 @@ describe('inline text adjacency', () => {
     const output = await format(input, { printWidth: 120 });
 
     expect(output).toBe(
-      `<span class="hide"> В дополнительную информацию формы класть: "Отправлено со страницы путешествия:
-  {{ currentTravel.name }} " </span>
+      `<span class="hide">
+  В дополнительную информацию формы класть: "Отправлено со страницы путешествия: {{ currentTravel.name }} "
+</span>
 `,
     );
   });
@@ -906,7 +911,16 @@ describe('mustache spacing', () => {
   it('preserves trim markers on triple-stash statements', async () => {
     const output = await format('{{{~html~}}}');
 
-    expect(output).toBe(stripIndentWithNL('{{{~ html ~}}}'));
+    expect(output).toBe('{{~{ html }~}}\n');
+    expect(await format(output)).toBe(output);
+  });
+
+  it('prints simple values tight in text and attributes while preserving other tags', async () => {
+    const input = '<p title="{{ name }}" data-size="{{~ size ~}}">{{ name }} {{{ html }}} {{~{ html }~}} {{& html}} {{lookup data "key" ~}}</p>';
+    const options = { mustacheSpacing: 'tight', printWidth: 150 };
+    const output = await format(input, options);
+    expect(output).toBe('<p title="{{name}}" data-size="{{~size~}}">{{name}} {{{html}}} {{~{html}~}} {{& html}} {{lookup data "key" ~}}</p>\n');
+    expect(await format(output, options)).toBe(output);
   });
 
   it('does not close a mustache on braces inside quoted params', async () => {
@@ -2095,7 +2109,8 @@ describe('inline child elements', () => {
 									<div>
 										<div>
 											<div>
-												<span class="delivery-info-modal__list-item-value"
+												<span
+													class="delivery-info-modal__list-item-value"
 												>299 ₽</span>
 											</div>
 										</div>
@@ -2259,6 +2274,35 @@ describe('attribute edge cases', () => {
 });
 
 describe('handlebars attribute blocks', () => {
+  const auto = { attributeBlockLayout: 'auto' };
+
+  it('keeps expanded blocks by default and when explicitly requested', async () => {
+    const input = '<input name="agree" {{#checked}}checked{{/checked}} />';
+    const expected = '<input\n  name="agree"\n  {{#checked}}\n    checked\n  {{/checked}}\n/>\n';
+    const expanded = { attributeBlockLayout: 'expanded' };
+    expect(await format(input)).toBe(expected);
+    expect(await format(input, expanded)).toBe(expected);
+    expect(await format(expected, auto)).toBe(expected);
+  });
+
+  it('keeps a short source-inline toggle compact without forcing the tag to break', async () => {
+    const input = '<my-checkbox name="agree" {{#checked}}checked{{/checked}} value="1"></my-checkbox>';
+    const options = { ...auto, printWidth: input.length };
+    expect(await format(input, options)).toBe(input + '\n');
+    const wrapped = await format(input, auto);
+    expect(wrapped).toContain('  {{#checked}}checked{{/checked}}\n');
+    expect(await format(wrapped, auto)).toBe(wrapped);
+  });
+
+  it('expands an overlong toggle and retains a block already expanded by the author', async () => {
+    const input = '<button {{#if disabled}}aria-describedby="some-long-description-id" data-state="disabled"{{/if}}>Go</button>';
+    const options = { ...auto, printWidth: 75 };
+    const wrapped = await format(input, options);
+    expect(wrapped).toBe('<button\n  {{#if disabled}}\n    aria-describedby="some-long-description-id" data-state="disabled"\n  {{/if}}\n>Go</button>\n');
+    expect(await format(wrapped, options)).toBe(wrapped);
+    expect(await format(wrapped, { ...auto, printWidth: 160 })).toBe(wrapped);
+  });
+
   it('preserves block-scoped attribute order and keeps simple wrappers inline', async () => {
     const input = `<a href="{{ href }}" class="gallery__image-wrapper" tabindex="-1">
   <img
@@ -2311,6 +2355,15 @@ describe('handlebars attribute blocks', () => {
 });
 
 describe('line wrapping', () => {
+  it('wraps the attributes together with the opening tag bracket at the width boundary', async () => {
+    const options = { printWidth: 120 };
+    const value = 'x'.repeat(83);
+    const input = `<div title="test" data-description="${value}"></div>`;
+    const output = await format(input, options);
+    expect(output).toBe(`<div\n  title="test"\n  data-description="${value}"\n></div>\n`);
+    expect(await format(output, options)).toBe(output);
+  });
+
   it('wraps long attribute lists to new lines when exceeding print width', async () => {
     const input =
       '<button class="hero-card__action hero-card__action--primary hero-card__action--mobile" type="button" data-attribute-modal="#signup" aria-controls="signup-modal">Join</button>';
@@ -2626,4 +2679,53 @@ describe('nested inline content stability', () => {
     `));
     expect(secondPass).toBe(output);
   });
+});
+
+describe('inline element edge whitespace', () => {
+  for (const htmlWhitespaceSensitivity of ['strict', 'css'] as const) {
+    const options = { htmlWhitespaceSensitivity };
+    it(`aligns nested wrapping inline edges in ${htmlWhitespaceSensitivity}`, async () => {
+      const source = '<div>\n    <span>\n        <span>\n            {{alpha}} {{beta}} {{gamma}} {{delta}} {{epsilon}} {{zeta}} {{eta}} {{theta}} {{iota}}\n        </span>\n    </span>\n</div>';
+      const output = await format(source, options);
+      expect(output).toBe('<div>\n  <span>\n    <span>\n      {{ alpha }} {{ beta }} {{ gamma }} {{ delta }} {{ epsilon }} {{ zeta }}\n      {{ eta }} {{ theta }} {{ iota }}\n    </span>\n  </span>\n</div>\n');
+      expect(await format(output, options)).toBe(output);
+    });
+    it(`breaks inline edges around a block child in ${htmlWhitespaceSensitivity}`, async () => {
+      const source = '<label>\n    <span>\n        {{#if checked}}\n            <div>x</div>\n        {{/if}}\n    </span>\n</label>';
+      const output = await format(source, options);
+      if (htmlWhitespaceSensitivity === 'css') {
+        expect(output).toBe('<label>\n  <span>\n    {{#if checked}}\n      <div>x</div>\n    {{/if}}\n  </span>\n</label>\n');
+      } else {
+        // Strict block bodies retain literal source whitespace.
+        expect(output).toContain('<label>\n  <span>\n');
+        expect(output).toContain('\n    </span>\n</label>');
+      }
+      expect(await format(output, options)).toBe(output);
+    });
+    it(`respects maxEmptyLines at inline edges in ${htmlWhitespaceSensitivity}`, async () => {
+      const source = '<span>\n\n\n x\n\n\n</span>';
+      const output = await format(source, { ...options, maxEmptyLines: 1 });
+      expect(output).toBe('<span>\n\n  x\n\n</span>\n');
+      expect(await format(output, options)).toBe(output);
+      expect(await format(source, { ...options, maxEmptyLines: 0 })).toBe('<span> x </span>\n');
+    });
+    it(`preserves short, absent, whitespace-only and Unicode edges in ${htmlWhitespaceSensitivity}`, async () => {
+      const cases = [
+        ['<span> x </span>', '<span> x </span>'],
+        ['<span><b>x</b></span>', '<span><b>x</b></span>'],
+        ['<span>   </span>', '<span> </span>'],
+        ['<span>\u00a0{{a}}\u00a0</span>', '<span>\u00a0{{ a }}\u00a0</span>'],
+        ['<span>< </span>', '<span>< </span>'],
+      ];
+      for (const [source, expected] of cases) {
+        const output = await format(source, options);
+        expect(output).toBe(expected + '\n');
+        expect(await format(output, options)).toBe(output);
+      }
+      const output = await format('<span><b>{{alpha}} {{beta}} {{gamma}} {{delta}}</b></span>', { ...options, printWidth: 20 });
+      expect(output).toContain('<span><b>');
+      expect(output).toContain('</b></span>');
+      expect(await format(output, { ...options, printWidth: 20 })).toBe(output);
+    });
+  }
 });

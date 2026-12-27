@@ -48,6 +48,26 @@ export const options = {
     default: false,
     description: 'Keep the first and last tokens of multiline conditional class attributes glued to their quotes.',
   },
+  attributeBlockLayout: {
+    category: 'Handlebars',
+    type: 'choice',
+    default: 'expanded',
+    description: 'Control blocks that emit attributes in an opening tag.',
+    choices: [
+      { value: 'expanded', description: 'Print block bodies on separate lines.' },
+      { value: 'auto', description: 'Keep short, single-line blocks of static attributes inline when they fit.' },
+    ],
+  },
+  mustacheSpacing: {
+    category: 'Handlebars',
+    type: 'choice',
+    default: 'padded',
+    description: 'Control padding inside simple Handlebars expressions.',
+    choices: [
+      { value: 'padded', description: 'Print simple expressions with inner spaces.' },
+      { value: 'tight', description: 'Print simple expressions without inner spaces.' },
+    ],
+  },
   classAttributeLayout: {
     since: '0.4.0',
     category: 'HTML',
