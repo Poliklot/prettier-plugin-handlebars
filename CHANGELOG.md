@@ -14,6 +14,20 @@ This project follows the spirit of [Keep a Changelog](https://keepachangelog.com
 * Preserve exact raw source on disabled/rejected embedding; retain required dynamic JS key quotes, expression grouping, literal markers and string whitespace. Unquoted template fragments may now select conservative fallback.
 * See `docs/shared-embedding.md` and Poliklot/template-format-core#2 for the coordinated dependency and release gates.
 
+## [0.5.0](https://github.com/Poliklot/prettier-plugin-handlebars/compare/prettier-plugin-handlebars-v0.4.2...prettier-plugin-handlebars-v0.5.0) (2026-12-27)
+
+
+### Features
+
+* Use `attributeBlockLayout: "auto"` to keep short conditional attributes on one line. The default remains `"expanded"` ([#97](https://github.com/Poliklot/prettier-plugin-handlebars/issues/97)).
+* Use `mustacheSpacing: "tight"` to print simple expressions as `{{value}}` and `{{{html}}}`. The default remains `"padded"` ([#98](https://github.com/Poliklot/prettier-plugin-handlebars/issues/98)).
+
+### Bug Fixes
+
+* Wrap an opening tag with its attributes when the closing bracket crosses the print width ([#74](https://github.com/Poliklot/prettier-plugin-handlebars/issues/74)).
+* Preserve spaces and align closing tags in nested inline elements in both `css` and `strict` modes ([#99](https://github.com/Poliklot/prettier-plugin-handlebars/issues/99)).
+* Preserve significant spaces in conditional attribute values and class names.
+
 ## [0.4.2](https://github.com/Poliklot/prettier-plugin-handlebars/compare/prettier-plugin-handlebars-v0.4.1...prettier-plugin-handlebars-v0.4.2) (2026-11-17)
 
 
